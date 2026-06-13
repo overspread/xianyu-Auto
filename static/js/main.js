@@ -90,6 +90,8 @@ document.addEventListener('DOMContentLoaded', function() {
     async function refreshSystemStatus() {
         const statusIndicator = document.getElementById('status-indicator');
         const statusText = document.getElementById('status-text');
+        const startAllBtn = document.getElementById('start-all-tasks');
+        const stopAllBtn = document.getElementById('stop-all-tasks');
         
         if (!statusIndicator || !statusText) return;
         
@@ -98,6 +100,17 @@ document.addEventListener('DOMContentLoaded', function() {
             const isRunning = status.scraper_running;
             statusIndicator.className = isRunning ? 'status-running' : 'status-stopped';
             statusText.textContent = isRunning ? '运行中' : '已停止';
+            
+            // Update button visibility based on running state
+            if (startAllBtn && stopAllBtn) {
+                if (isRunning) {
+                    startAllBtn.style.display = 'none';
+                    stopAllBtn.style.display = 'inline-block';
+                } else {
+                    stopAllBtn.style.display = 'none';
+                    startAllBtn.style.display = 'inline-block';
+                }
+            }
         }
     }
 
@@ -169,6 +182,30 @@ document.addEventListener('DOMContentLoaded', function() {
     if (startAllBtn) {
         startAllBtn.addEventListener('click', async () => {
             console.log('Start all tasks button clicked');
+
+            // Check prerequisites before calling API
+            try {
+                const configResp = await fetch('/api/settings/env-config');
+                if (configResp.ok) {
+                    const config = await configResp.json();
+                    if (!config.OPENAI_API_KEY) {
+                        showNotification('请先配置 OpenAI API 密钥（设置 → 环境配置）', 'error');
+                        return;
+                    }
+                }
+                
+                const taskResp = await fetch('/api/tasks');
+                if (taskResp.ok) {
+                    const tasks = await taskResp.json();
+                    const enabledTasks = tasks.filter(t => t.enabled);
+                    if (enabledTasks.length === 0) {
+                        showNotification('请先创建并启用至少一个任务', 'error');
+                        return;
+                    }
+                }
+            } catch (e) {
+                console.warn('前置检查失败，继续请求:', e);
+            }
             
             // Set loading state
             startAllBtn.disabled = true;

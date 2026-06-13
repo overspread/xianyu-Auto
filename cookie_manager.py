@@ -98,8 +98,20 @@ class CookieManager:
                 
                 # 解析Cookie值
                 cookie_data = json.loads(selected_cookie['cookie_value'])
+                
+                # 标准化Cookie格式
+                if isinstance(cookie_data, list):
+                    for cookie in cookie_data:
+                        if 'sameSite' in cookie:
+                            cookie['sameSite'] = cookie['sameSite'].capitalize()
+                            if cookie['sameSite'] not in ['Strict', 'Lax', 'None']:
+                                cookie['sameSite'] = 'Lax'
+                    storage_state = {"cookies": cookie_data}
+                else:
+                    storage_state = cookie_data
+                    
                 await self._log('INFO', f"使用Cookie: {selected_cookie['name']} (ID: {selected_cookie['id']})")
-                return cookie_data
+                return storage_state
 
             # 如果数据库中没有可用Cookie，回退到文件模式
             await self._log('WARNING', "数据库中无可用Cookie，尝试使用状态文件")

@@ -143,6 +143,15 @@ async def start_all_tasks():
     if scraper_process and scraper_process.returncode is None:
         raise HTTPException(status_code=400, detail="监控任务已在运行中。")
 
+    # 验证配置条件
+    missing_configs = []
+    if not os.getenv("OPENAI_API_KEY"):
+        missing_configs.append("OPENAI_API_KEY")
+    if not os.getenv("OPENAI_BASE_URL"):
+        missing_configs.append("OPENAI_BASE_URL")
+    if missing_configs:
+        raise HTTPException(status_code=400, detail=f"缺失配置: {', '.join(missing_configs)}")
+
     # 检查是否有启用的任务
     try:
         enabled_tasks = await db.get_enabled_tasks()
@@ -150,6 +159,18 @@ async def start_all_tasks():
             raise HTTPException(status_code=400, detail="没有启用的任务。请先创建并启用至少一个任务。")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"检查任务状态时出错: {e}")
+
+    # 验证Cookie
+    try:
+        async with aiosqlite.connect(db.db_path) as database:
+            async with database.execute("SELECT COUNT(*) FROM cookies WHERE status = 'active'") as cursor:
+                row = await cursor.fetchone()
+                if row[0] == 0:
+                    raise HTTPException(status_code=400, detail="缺少有效的闲鱼Cookie。请先在Cookie管理中添加Cookie。")
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"检查Cookie时出错: {e}")
 
     try:
         # 设置日志目录和文件
@@ -240,12 +261,12 @@ async def get_logs(
                     tl.level,
                     tl.message,
                     tl.details,
-                    tl.timestamp,
+                    tl.created_at,
                     t.task_name
                 FROM task_logs tl
                 LEFT JOIN tasks t ON tl.task_id = t.id
                 {where_clause}
-                ORDER BY tl.timestamp DESC 
+                ORDER BY tl.created_at DESC 
                 LIMIT ? OFFSET ?
             """
             params.extend([limit, offset])
@@ -298,6 +319,18 @@ async def get_log_levels():
         print(f"获取日志级别API错误: {e}")  # 添加调试信息
         raise HTTPException(status_code=500, detail=f"获取日志级别失败: {str(e)}")
 
+@app.delete("/api/logs")
+@app.delete("/api/logs/clear")
+async def clear_logs():
+    """清空所有日志"""
+    try:
+        async with aiosqlite.connect(db.db_path) as database:
+            await database.execute("DELETE FROM task_logs")
+            await database.commit()
+            return {"success": True, "message": "日志已清空"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"清空日志失败: {str(e)}")
+
 
 @app.get("/api/results/files")
 async def list_result_files():
@@ -339,7 +372,7 @@ async def get_task_results(task_name: str, page: int = 1, limit: int = 50, recom
                 FROM products p 
                 LEFT JOIN ai_analysis a ON p.id = a.product_id 
                 {where_clause}
-                ORDER BY p.discovered_at DESC 
+                ORDER BY p.created_at DESC 
                 LIMIT ? OFFSET ?
             """
             params.extend([limit, offset])
@@ -925,7 +958,7 @@ async def get_products(limit: int = 50):
             SELECT p.*, a.is_recommended, a.reason 
             FROM products p 
             LEFT JOIN ai_analysis a ON p.id = a.product_id 
-            ORDER BY p.discovered_at DESC 
+            ORDER BY p.created_at DESC 
             LIMIT ?
         """, (limit,)) as cursor:
             rows = await cursor.fetchall()
@@ -1414,11 +1447,23 @@ async def test_cookie(cookie_id: int):
         
         try:
             cookie_value = json.loads(cookie_data['cookie_value'])
+            
+            # 将cookie列表转换为storage_state格式
+            if isinstance(cookie_value, list):
+                # 标准化Cookie格式
+                for cookie in cookie_value:
+                    if 'sameSite' in cookie:
+                        cookie['sameSite'] = cookie['sameSite'].capitalize()
+                        if cookie['sameSite'] not in ['Strict', 'Lax', 'None']:
+                            cookie['sameSite'] = 'Lax'
+                storage_state = {"cookies": cookie_value}
+            else:
+                storage_state = cookie_value
 
             async with async_playwright() as p:
                 browser = await p.chromium.launch(headless=True)
                 context = await browser.new_context(
-                    storage_state=cookie_value,
+                    storage_state=storage_state,
                     user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
                 )
                 page = await context.new_page()

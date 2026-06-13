@@ -79,8 +79,10 @@ SKIP_EXISTING_PRODUCTS = os.getenv('SKIP_EXISTING_PRODUCTS', 'true').lower() == 
 
 # 定义登录状态文件的路径
 STATE_FILE = "xianyu_state.json"
-# 定义闲鱼搜索API的URL特征
-API_URL_PATTERN = "h5api.m.goofish.com/h5/mtop.taobao.idlemtopsearch.pc.search"
+# 定义闲鱼搜索API的URL特征 - 标准搜索端点 (返回商品列表)
+API_URL_PATTERN = "mtop.idle.web.search"
+# 定义备用的搜索API端点 (返回商品列表)
+API_URL_PATTERN_V2 = "mtop.taobao.idlemtopsearch.pc.search.with.list"
 # 定义闲鱼详情页API的URL特征
 DETAIL_API_URL_PATTERN = "h5api.m.goofish.com/h5/mtop.taobao.idle.pc.detail"
 
@@ -674,6 +676,18 @@ async def _parse_search_results_json(json_data: dict, source: str, task_id: int 
     """解析搜索API的JSON数据，返回基础商品信息列表。"""
     page_data = []
     try:
+        # 首先检查是否返回的是搜索建议 (singleShadeWords) - 这是搜索API，不是商品数据
+        suggestions = await safe_get(json_data, "data", "singleShadeWords", default=[])
+        if suggestions and not await safe_get(json_data, "data", "resultList", default=[]):
+            debug_message = f"DEBUG: ({source}) 检测到搜索建议API (singleShadeWords)，非商品数据，返回空列表"
+            log_message = f"LOG: ({source}) API返回搜索建议而非商品列表，可能需要更换API端点"
+            print(debug_message)
+            print(log_message)
+            
+            if task_id:
+                await log_to_database(task_id, 'WARNING', f"({source}) API返回搜索建议而非商品列表")
+            return []
+        
         items = await safe_get(json_data, "data", "resultList", default=[])
         if not items:
             # 尝试其他可能的路径
@@ -681,17 +695,23 @@ async def _parse_search_results_json(json_data: dict, source: str, task_id: int 
             if not items:
                 items = await safe_get(json_data, "data", "items", default=[])
                 if not items:
-                    debug_message = f"DEBUG: ({source}) 完整JSON响应: {json.dumps(json_data, ensure_ascii=False, indent=2)[:500]}..."
-                    log_message = f"LOG: ({source}) API响应中未找到商品列表 (resultList)。"
-                    print(debug_message)
-                    print(log_message)
+                    # 尝试新格式: data下可能的商品数组
+                    items = await safe_get(json_data, "data", "itemList", default=[])
+                    if not items:
+                        items = await safe_get(json_data, "data", "list", default=[])
+                        if not items:
+                            if not items:
+                                debug_message = f"DEBUG: ({source}) 完整JSON响应: {json.dumps(json_data, ensure_ascii=False, indent=2)[:500]}..."
+                                log_message = f"LOG: ({source}) API响应中未找到商品列表 (resultList)。"
+                                print(debug_message)
+                                print(log_message)
 
-                    # 记录到数据库
-                    if task_id:
-                        await log_to_database(task_id, 'DEBUG', f"({source}) 完整JSON响应",
-                                            {"json_preview": json.dumps(json_data, ensure_ascii=False, indent=2)[:500]})
-                        await log_to_database(task_id, 'WARNING', f"({source}) API响应中未找到商品列表")
-                    return []
+                                # 记录到数据库
+                                if task_id:
+                                    await log_to_database(task_id, 'DEBUG', f"({source}) 完整JSON响应",
+                                                        {"json_preview": json.dumps(json_data, ensure_ascii=False, indent=2)[:500]})
+                                    await log_to_database(task_id, 'WARNING', f"({source}) API响应中未找到商品列表")
+                                return []
 
         for item in items:
             main_data = await safe_get(item, "data", "item", "main", "exContent", default={})
@@ -736,6 +756,57 @@ async def _parse_search_results_json(json_data: dict, source: str, task_id: int 
         return page_data
     except Exception as e:
         print(f"LOG: ({source}) JSON数据处理异常: {str(e)}")
+        return []
+
+async def parse_products_from_html(page, source: str = "HTML") -> list:
+    """从HTML页面直接解析商品数据（API失败时的备用方案）。"""
+    page_data = []
+    try:
+        # 等待商品列表容器加载
+        await page.wait_for_selector('.goods-items', timeout=10000)
+        
+        # 使用JS提取商品数据
+        items = await page.evaluate('''
+            () => {
+                const results = [];
+                const items = document.querySelectorAll('.goods-item');
+                items.forEach(item => {
+                    try {
+                        const linkEl = item.querySelector('a.goods-item-link');
+                        const imgEl = item.querySelector('img');
+                        const titleEl = item.querySelector('.goods-title');
+                        const priceEl = item.querySelector('.goods-price');
+                        const sellerEl = item.querySelector('.seller-name');
+                        
+                        results.push({
+                            title: titleEl ? titleEl.textContent.trim() : '',
+                            price: priceEl ? priceEl.textContent.trim() : '',
+                            link: linkEl ? linkEl.href : '',
+                            image: imgEl ? imgEl.src : '',
+                            seller: sellerEl ? sellerEl.textContent.trim() : ''
+                        });
+                    } catch (e) {}
+                });
+                return results;
+            }
+        ''')
+        
+        for item in items:
+            if not item.get('title'):
+                continue
+            page_data.append({
+                "商品标题": item.get('title', '未知标题'),
+                "当前售价": item.get('price', '价格未知'),
+                "商品链接": item.get('link', ''),
+                "商品主图链接": item.get('image', ''),
+                "卖家昵称": item.get('seller', '匿名卖家'),
+                "商品ID": item.get('link', '').split('id=')[-1].split('&')[0] if 'id=' in item.get('link', '') else '未知ID'
+            })
+        
+        print(f"LOG: ({source}) 从HTML解析到 {len(page_data)} 条商品信息。")
+        return page_data
+    except Exception as e:
+        print(f"LOG: ({source}) HTML解析失败: {str(e)}")
         return []
 
 def format_registration_days(total_days: int) -> str:
@@ -1227,11 +1298,12 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
 
             # 访问搜索页面并等待API响应
             try:
-                async with page.expect_response(lambda r: API_URL_PATTERN in r.url, timeout=30000) as response_info:
+                async with page.expect_response(lambda r: API_URL_PATTERN in r.url or API_URL_PATTERN_V2 in r.url or "mtop.taobao.idlemtopsearch.pc.search" in r.url, timeout=30000) as response_info:
                     # 使用增强的页面导航函数
                     navigation_success = await robust_page_goto(page, search_url, task_id, max_retries=3)
                     if not navigation_success:
                         raise Exception("页面导航失败，已达到最大重试次数")
+
                 current_response = await response_info.value
             except Exception as e:
                 # 检查是否是Cookie问题
@@ -1248,7 +1320,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         
                         # 重试访问
                         try:
-                            async with page.expect_response(lambda r: API_URL_PATTERN in r.url, timeout=30000) as response_info:
+                            async with page.expect_response(lambda r: API_URL_PATTERN in r.url or API_URL_PATTERN_V2 in r.url or "mtop.taobao.idlemtopsearch.pc.search" in r.url, timeout=30000) as response_info:
                                 # 使用增强的页面导航函数
                                 navigation_success = await robust_page_goto(page, search_url, task_id, max_retries=2)
                                 if not navigation_success:
@@ -1262,7 +1334,6 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                         raise Exception("无可用Cookie")
                 else:
                     raise e
-
             if not current_response.ok:
                 error_msg = f"搜索API响应失败: {current_response.status}"
                 await log_to_database(task_id, 'ERROR', error_msg)
@@ -1308,7 +1379,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                     next_page_url = f"{search_url}&page={page_num}"
                     
                     try:
-                        async with page.expect_response(lambda r: API_URL_PATTERN in r.url, timeout=30000) as response_info:
+                        async with page.expect_response(lambda r: API_URL_PATTERN in r.url or API_URL_PATTERN_V2 in r.url or "mtop.taobao.idlemtopsearch.pc.search" in r.url, timeout=30000) as response_info:
                             # 使用增强的页面导航函数进行翻页
                             navigation_success = await robust_page_goto(page, next_page_url, task_id, max_retries=2)
                             if not navigation_success:
@@ -1326,7 +1397,7 @@ async def scrape_xianyu(task_config: dict, debug_limit: int = 0):
                             proxy_address = new_proxy
                             # 重试翻页
                             try:
-                                async with page.expect_response(lambda r: API_URL_PATTERN in r.url, timeout=30000) as response_info:
+                                async with page.expect_response(lambda r: API_URL_PATTERN in r.url or API_URL_PATTERN_V2 in r.url or "mtop.taobao.idlemtopsearch.pc.search" in r.url, timeout=30000) as response_info:
                                     # 使用增强的页面导航函数重试翻页
                                     navigation_success = await robust_page_goto(page, next_page_url, task_id, max_retries=2)
                                     if not navigation_success:

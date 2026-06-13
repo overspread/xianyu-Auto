@@ -129,7 +129,7 @@ export class LogsModule {
             return `
                 <div class="log-item ${logClass}">
                     <div class="log-header">
-                        <span class="log-time">${new Date(log.timestamp).toLocaleString()}</span>
+                        <span class="log-time">${new Date(log.created_at).toLocaleString()}</span>
                         <span class="log-level log-${log.level.toLowerCase()}">${log.level}</span>
                     </div>
                     <div class="log-message">${log.message}</div>
@@ -247,7 +247,7 @@ export class LogsModule {
         const item = document.createElement('div');
         item.className = `log-item log-${log.level.toLowerCase()}`;
         
-        const timestamp = new Date(log.timestamp).toLocaleString('zh-CN');
+        const timestamp = new Date(log.created_at).toLocaleString('zh-CN');
         const taskName = log.task_name || `任务${log.task_id}`;
         
         item.innerHTML = `
@@ -319,6 +319,35 @@ export class LogsModule {
             
             // Set default auto refresh
             this.setupAutoRefresh(10);
+        }
+
+        // Clear logs button
+        const clearBtn = document.getElementById('clear-logs-btn');
+        if (clearBtn) {
+            clearBtn.addEventListener('click', async () => {
+                if (!confirm('确定要清空所有日志吗？此操作不可恢复。')) {
+                    return;
+                }
+                
+                try {
+                    const response = await fetch('/api/logs/clear', {
+                        method: 'DELETE',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        }
+                    });
+                    
+                    if (response.ok) {
+                        window.showNotification('日志已清空', 'success');
+                        await this.fetchLogs(1, true);
+                    } else {
+                        const result = await response.json();
+                        throw new Error(result.detail || '清空日志失败');
+                    }
+                } catch (error) {
+                    window.showNotification(`清空日志失败: ${error.message}`, 'error');
+                }
+            });
         }
     }
 }

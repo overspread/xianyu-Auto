@@ -192,6 +192,9 @@ export class TasksModule {
                                 <label for="ai-description">AI任务描述 (可选):</label>
                                 <textarea id="ai-description" name="ai_description" placeholder="用自然语言描述你的购买需求，AI将自动生成筛选标准..." rows="3"></textarea>
                             </div>
+                            <div class="form-group">
+                                <button type="button" id="generate-ai-description-btn" class="control-button" style="width: 100%; margin-top: 10px;">🤖 AI生成任务描述</button>
+                            </div>
                             <div class="modal-actions">
                                 <button type="button" id="cancel-add-task-btn" class="cancel-btn">取消</button>
                                 <button type="submit" id="save-add-task-btn" class="submit-btn">
@@ -562,6 +565,7 @@ export class TasksModule {
 
                 let result;
                 if (data.ai_description) {
+                    data.description = data.ai_description;
                     result = await this.createTaskWithAI(data);
                 } else {
                     result = await this.createTask(data);
@@ -595,6 +599,63 @@ export class TasksModule {
                 this.closePromptModal();
             }
         });
+
+        // Generate AI description button event for task modal
+        const generateAiDescriptionBtn = document.getElementById('generate-ai-description-btn');
+        if (generateAiDescriptionBtn) {
+            generateAiDescriptionBtn.addEventListener('click', async () => {
+                const keyword = document.getElementById('keyword') ? document.getElementById('keyword').value : '';
+                
+                const taskName = document.getElementById('task-name') ? document.getElementById('task-name').value : '';
+                if (!keyword || !taskName) {
+                    alert('请先填写任务名称和关键词');
+                    return;
+                }
+                
+                // Set loading state
+                generateAiDescriptionBtn.disabled = true;
+                const originalText = generateAiDescriptionBtn.textContent;
+                generateAiDescriptionBtn.innerHTML = '<span class="spinner" style="display: inline-block; margin-right: 6px; width: 14px; height: 14px; border: 2px solid #f0f0f0; border-top: 2px solid #1890ff; border-radius: 50%; animation: spin 1s linear infinite;"></span>生成中...';
+                
+                try {
+                    const response = await fetch('/api/prompts/generate', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                        },
+                        body: JSON.stringify({
+                            keyword: keyword,
+                            description: `我想购买与"${keyword}"相关的商品，请帮我生成专业的任务描述。`
+                        }),
+                    });
+                    
+                    if (!response.ok) {
+                        const errorData = await response.json();
+                        throw new Error(errorData.detail || '生成AI任务描述失败');
+                    }
+                    
+                    const result = await response.json();
+                    
+                    if (result.success && result.content) {
+                        // Populate the AI description textarea with generated content
+                        const textarea = document.getElementById('ai-description');
+                        textarea.value = result.content;
+                        
+                        // Show success notification
+                        this.showNotification('AI任务描述生成成功！', 'success');
+                    } else {
+                        throw new Error('生成结果为空或格式错误');
+                    }
+                } catch (error) {
+                    console.error('生成AI任务描述失败:', error);
+                    this.showNotification(`生成失败: ${error.message}`, 'error');
+                } finally {
+                    // Restore button state
+                    generateAiDescriptionBtn.disabled = false;
+                    generateAiDescriptionBtn.innerHTML = originalText;
+                }
+            });
+        }
 
         if (savePromptBtn) {
             savePromptBtn.addEventListener('click', async () => {
