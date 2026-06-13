@@ -261,7 +261,7 @@ async def get_logs(
                     tl.level,
                     tl.message,
                     tl.details,
-                    tl.created_at,
+                    tl.timestamp,
                     t.task_name
                 FROM task_logs tl
                 LEFT JOIN tasks t ON tl.task_id = t.id
@@ -348,10 +348,14 @@ async def list_result_files():
 async def get_task_results(task_name: str, page: int = 1, limit: int = 50, recommended_only: bool = False):
     """从数据库获取任务结果，替代JSONL文件读取"""
     try:
+        # Decode URL-encoded task name
+        import urllib.parse
+        decoded_task_name = urllib.parse.unquote(task_name)
+        
         # 获取任务ID
-        task_id = await db.get_task_id_by_name(task_name)
+        task_id = await db.get_task_id_by_name(decoded_task_name)
         if not task_id:
-            raise HTTPException(status_code=404, detail=f"任务 '{task_name}' 不存在")
+            raise HTTPException(status_code=404, detail=f"任务 '{decoded_task_name}' 不存在")
         
         async with aiosqlite.connect(db.db_path) as database:
             database.row_factory = aiosqlite.Row
